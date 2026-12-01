@@ -1,4 +1,6 @@
 name: Build Linux x64 release
+# Linux runs the room on Chromium through Tauri 3's CEF runtime. The first build
+# downloads the CEF binary distribution (about 1 GB); later builds reuse the cache.
 on:
   push:
     branches: ['codex/linux-release-0.4.0']
@@ -7,87 +9,106 @@ permissions:
   contents: read
 jobs:
   linux:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    # GTK 4.14 or newer is required by the CEF runtime's window layer.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     env:
       CARGO_HOME: ${{ github.workspace }}/.local/cargo
       RUSTUP_HOME: ${{ github.workspace }}/.local/rustup
       CARGO_TARGET_DIR: ${{ github.workspace }}/.local/target
+      CEF_PATH: ${{ github.workspace }}/.local/cef
       npm_config_cache: ${{ github.workspace }}/.local/npm-cache
       XDG_CACHE_HOME: ${{ github.workspace }}/.local/cache
       TMPDIR: /tmp/simpleshare-build
       APPIMAGE_EXTRACT_AND_RUN: '1'
+      TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
       - name: Prepare job storage
-        run: mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
+        run: |
+          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME" "$CEF_PATH"
+          # Chromium and its copies in the target directory need room.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h "$GITHUB_WORKSPACE" | tail -1
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Install Linux build and media dependencies
+      - name: Install Linux build and Chromium runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl file libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libfuse2 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pipewire gstreamer1.0-nice pulseaudio-utils xvfb dbus-x11
+          sudo apt-get install -y build-essential cmake ninja-build curl file patchelf pkg-config strace squashfs-tools zstd \
+            libssl-dev libgtk-4-dev libdbus-1-dev libxkbcommon-dev \
+            libnss3 libnspr4 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libxcomposite1 libxdamage1 \
+            libxrandr2 libpango-1.0-0 libcairo2 libasound2t64 libfuse2t64 \
+            xvfb dbus-x11 pulseaudio-utils xdg-desktop-portal xdg-desktop-portal-gtk
+      - name: Allow Chromium's sandbox on the runner
+        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install Rust in the job workspace
         run: |
-          mkdir -p "$CARGO_HOME" "$RUSTUP_HOME" "$XDG_CACHE_HOME"
+          mkdir -p "$CARGO_HOME" "$RUSTUP_HOME"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
           sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        id: cef-cache
+        with:
+          path: .local/cef
+          key: cef-linux-x64-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cef-linux-x64-
       - uses: actions/cache/restore@v4
         id: rust-cache
         with:
           path: |
             .local/cargo/registry
             .local/cargo/git
-            .local/target
-          key: linux-x64-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            linux-x64-${{ hashFiles('src-tauri/Cargo.lock') }}-
-            linux-x64-
+          key: cargo-linux-cef-x64-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-linux-cef-x64-
       - name: Install frontend tools
         run: npm ci && npm run check
-      - name: Check whether production build inputs changed
-        id: production
-        env:
-          CACHE_KEY: ${{ steps.rust-cache.outputs.cache-matched-key }}
-        run: |
-          echo "reuse=false" >> "$GITHUB_OUTPUT"
-          cached="${CACHE_KEY##*-}"
-          if [[ "$cached" =~ ^[0-9a-f]{40}$ ]] && test -f "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/simpleshare-desktop"; then
-            git fetch --depth=1 origin "$cached"
-            changes="$(git diff --name-only "$cached" HEAD)"
-            if ! printf '%s\n' "$changes" | grep -Ev '^(\.github/workflows/linux-build\.yml|tests/.*|[A-Z_]+\.md|\.gitignore|\.gitattributes)$' | grep -q .; then
-              echo "Production sources unchanged; reusing build from $cached"
-              echo "reuse=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
       - name: Build frontend and test Linux Rust code
-        if: steps.production.outputs.reuse != 'true'
         run: |
           npm run build
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --target x86_64-unknown-linux-gnu
-      - name: Build AppImage and Debian package
-        if: steps.production.outputs.reuse != 'true'
-        # Signing stays on the owner's PC. The private updater key is never uploaded.
-        run: npm run tauri -- build --ci --target x86_64-unknown-linux-gnu --config src-tauri/tauri.linux.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          # The CEF build script places libcef.so next to the debug binaries, not the test ones.
+          LD_LIBRARY_PATH="$CARGO_TARGET_DIR/$TARGET/debug" cargo test --locked --manifest-path src-tauri/Cargo.toml --target "$TARGET"
+      - name: Build the Linux application
+        run: npm run tauri -- build --ci --no-bundle --target "$TARGET" --config src-tauri/tauri.linux.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Complete the CEF distribution for the bundler
+        # The Tauri 3 alpha bundler copies ANGLE's libEGL.so and libGLESv2.so, which
+        # CEF 154 no longer ships. Chromium does not load them, so empty libraries
+        # stand in only when the files are missing.
+        run: |
+          dist="$(dirname "$(find "$CEF_PATH" -name libcef.so -print -quit)")"
+          test -n "$dist" && test "$dist" != "."
+          echo "CEF distribution: $dist"
+          for lib in libEGL.so libGLESv2.so; do
+            if [ ! -e "$dist/$lib" ]; then
+              echo "Creating placeholder $lib"
+              printf '' | gcc -shared -fPIC -x c - -o "$dist/$lib"
+            fi
+          done
+          ls "$dist"
+      - name: Bundle AppImage and Debian package
+        # The AppImage tool runs the app briefly to find its libraries, so it needs a display.
+        run: xvfb-run -a dbus-run-session -- npm run tauri -- bundle --ci --bundles appimage,deb --target "$TARGET" --config src-tauri/tauri.linux.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: Smoke test Linux desktop and native IPC
-        timeout-minutes: 5
+        timeout-minutes: 8
         env:
           SIMPLESHARE_TEST_LIVE_SFU: '1'
         run: |
           xvfb-run -a dbus-run-session -- node tests/linux-smoke.mjs
-          image="$(find "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
+          image="$(find "$CARGO_TARGET_DIR/$TARGET/release/bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
           test -n "$image"
           SIMPLESHARE_LINUX_TEST_EXECUTABLE="$image" SIMPLESHARE_LINUX_TEST_PROFILE="$PWD/.local/qa/linux-appimage" xvfb-run -a dbus-run-session -- node tests/linux-smoke.mjs
       - name: Collect Linux files
         run: |
           mkdir -p .local/linux-release
-          cp "$CARGO_TARGET_DIR"/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage .local/linux-release/
-          cp "$CARGO_TARGET_DIR"/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb .local/linux-release/
+          cp "$CARGO_TARGET_DIR"/$TARGET/release/bundle/appimage/*.AppImage .local/linux-release/
+          cp "$CARGO_TARGET_DIR"/$TARGET/release/bundle/deb/*.deb .local/linux-release/
           cp Install-SimpleShare.sh .local/linux-release/
           chmod +x .local/linux-release/Install-SimpleShare.sh
           sha256sum .local/linux-release/*.AppImage .local/linux-release/*.deb > .local/linux-release/LINUX_BUILD_SHA256SUMS.txt
+          ls -la .local/linux-release
       - uses: actions/upload-artifact@v4
         with:
           name: SimpleShare-linux-x64
@@ -95,10 +116,14 @@ jobs:
           retention-days: 14
           if-no-files-found: error
       - uses: actions/cache/save@v4
+        if: always() && steps.cef-cache.outputs.cache-hit != 'true'
+        with:
+          path: .local/cef
+          key: cef-linux-x64-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - uses: actions/cache/save@v4
         if: always() && steps.rust-cache.outputs.cache-hit != 'true'
         with:
           path: |
             .local/cargo/registry
             .local/cargo/git
-            .local/target
-          key: linux-x64-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
+          key: cargo-linux-cef-x64-${{ hashFiles('src-tauri/Cargo.lock') }}
