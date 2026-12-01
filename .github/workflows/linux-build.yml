@@ -89,8 +89,14 @@ jobs:
           done
           ls "$dist"
       - name: Bundle AppImage and Debian package
-        # The AppImage tool runs the app briefly to find its libraries, so it needs a display.
+        timeout-minutes: 30
         env:
+          # quick-sharun's trial run ("strace mode") starts the app and kills it after a few
+          # seconds. Since the app no longer crashes on a machine without a tray, it keeps
+          # running and the kill does not end Chromium's child processes, so the step hangs.
+          # Skip the trial run: DEPLOY_CHROMIUM already pulls in the libraries Chromium needs,
+          # and the AppImage smoke test below checks the result.
+          STRACE_MODE: '0'
           # The quick-sharun script Tauri downloads still fetches these two helper sources
           # from pkgforge-dev/Anylinux-AppImages, which moved them out of the repository on
           # 2026-09-10 (commit e3de152). Pin them to the last commit that has them.
