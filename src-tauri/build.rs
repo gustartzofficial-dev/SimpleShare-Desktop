@@ -7,6 +7,7 @@ fn main() {
             "site_state",
             "site_preview",
             "site_notice",
+            "site_fullscreen",
             "site_quit",
             "audio_choose",
             "picker_command",

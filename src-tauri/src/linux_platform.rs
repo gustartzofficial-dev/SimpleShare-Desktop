@@ -1,122 +1,62 @@
-use gtk::prelude::*;
-use std::cell::RefCell;
+//! Linux runs the room on Chromium through Tauri 3's CEF runtime. Chromium brings
+//! WebRTC, VP8/H.264 decoding and PipeWire screen capture itself, so nothing here
+//! adapts the page's media APIs; it only configures Chromium and its permissions.
+use std::path::PathBuf;
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::Manager;
-use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequestExt, WebViewExt};
-thread_local! { static VIEWS: RefCell<Option<(gtk::Layout, Option<webkit2gtk::WebView>, Option<webkit2gtk::WebView>)>> = const {RefCell::new(None)}; }
-// Use a positioned viewport without child-driven minimum dimensions. A plain
-// GtkFixed would keep the old window size as its minimum and prevent compact mode.
-pub fn prepare(app: &tauri::AppHandle) -> tauri::Result<()> {
-    for label in ["shell", "live"] {
-        let is_live = label == "live";
-        app.get_webview(label)
-            .expect("Desktop webview")
-            .with_webview(move |view| {
-                let widget = view.inner();
-                VIEWS.with(|state| {
-                    let mut state = state.borrow_mut();
-                    let Some(parent) = widget
-                        .parent()
-                        .and_then(|p| p.downcast::<gtk::Container>().ok())
-                    else {
-                        return;
-                    };
-                    if state.is_none() {
-                        let fixed =
-                            gtk::Layout::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-                        fixed.set_hexpand(true);
-                        fixed.set_vexpand(true);
-                        parent.remove(&widget);
-                        parent.add(&fixed);
-                        fixed.show();
-                        *state = Some((fixed, None, None));
-                    } else {
-                        parent.remove(&widget);
-                    }
-                    let (fixed, shell, live) = state.as_mut().unwrap();
-                    fixed.put(&widget, 0, 0);
-                    widget.show();
-                    if is_live {
-                        *live = Some(widget);
-                    } else {
-                        *shell = Some(widget);
-                    }
-                });
-            })?;
-    }
-    Ok(())
-}
-pub fn layout(app: &tauri::AppHandle, width: f64, height: f64, left: f64, top: f64) {
-    let _ = app.run_on_main_thread(move || {
-        VIEWS.with(|state| {
-            if let Some((fixed, shell, live)) = state.borrow().as_ref() {
-                if let Some(view) = shell {
-                    view.set_size_request(width as i32, height as i32);
-                    fixed.move_(view, 0, 0);
-                }
-                if let Some(view) = live {
-                    view.set_size_request(
-                        (width - left).max(1.) as i32,
-                        (height - top).max(1.) as i32,
-                    );
-                    fixed.move_(view, left as i32, top as i32);
-                }
-            }
-        })
-    });
-}
-pub fn attach(app: &tauri::AppHandle, live: &tauri::Webview) -> tauri::Result<()> {
-    let origin = app.state::<crate::AppState>().origin.clone();
-    let fullscreen = app.clone();
-    live.with_webview(move |view| {
-        let webview = view.inner();
-        if let Some(settings) = WebViewExt::settings(&webview) {
-            settings.set_enable_media(true);
-            settings.set_enable_webaudio(true);
-            settings.set_enable_webrtc(true);
-            settings.set_enable_media_stream(true);
-            settings.set_enable_fullscreen(true);
-            settings.set_media_playback_requires_user_gesture(false);
+use tauri_runtime_cef::{AutoplayPolicy, Cef};
+
+/// The profile folder `setup` opens: the QA override, or the XDG config folder
+/// for this identifier. Chromium's cache root lives inside it, so each webview's
+/// `data_directory` resolves to the exact folder the app asks for.
+pub fn profile_directory() -> PathBuf {
+    if std::env::args().any(|a| a == "--qa") {
+        if let Some(dir) = std::env::var_os("SIMPLESHARE_QA_PROFILE").filter(|d| !d.is_empty()) {
+            return PathBuf::from(dir);
         }
-        webview.connect_permission_request(move |view, request| {
-            use glib::translate::ToGlibPtr;
-            let trusted = view
-                .uri()
-                .and_then(|uri| uri.parse::<url::Url>().ok())
-                .is_some_and(|url| crate::trusted(&url, &origin));
-            if let Some(media) = request.downcast_ref::<webkit2gtk::UserMediaPermissionRequest>() {
-                let display = unsafe {
-                    webkit2gtk_sys::webkit_user_media_permission_is_for_display_device(
-                        media.to_glib_none().0,
-                    ) != 0
-                };
-                if trusted
-                    && !media.is_for_audio_device()
-                    && (display || media.is_for_video_device())
-                {
-                    request.allow();
-                } else {
-                    request.deny();
-                }
-            } else {
-                request.deny();
-            }
-            true
-        });
-        let handle = fullscreen.clone();
-        webview.connect_enter_fullscreen(move |_| {
-            let app = handle.clone();
-            std::thread::spawn(move || crate::set_live_fullscreen(&app, true));
-            false
-        });
-        webview.connect_leave_fullscreen(move |_| {
-            let app = fullscreen.clone();
-            std::thread::spawn(move || crate::set_live_fullscreen(&app, false));
-            false
-        });
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(std::env::temp_dir);
+    config.join(if std::env::args().any(|a| a == "--qa") {
+        "dev.simpleshare.desktop.qa"
+    } else {
+        "dev.simpleshare.desktop"
     })
 }
 
-/// Probe only an explicit isolated loopback QA launch, never a normal user session.
+/// Chromium's profile for the shell and the room. Kept apart from the WebKitGTK
+/// data of earlier releases, which Chromium cannot read.
+pub fn web_data(directory: &std::path::Path) -> PathBuf {
+    directory.join("chromium")
+}
+
+pub fn runtime() -> Cef {
+    let root = web_data(&profile_directory());
+    let _ = std::fs::create_dir_all(&root);
+    Cef::default()
+        .root_cache_path(root)
+        // Screen and window capture through xdg-desktop-portal on Wayland and X11.
+        .enable_features(["WebRTCPipeWireCapturer"])
+        // Remote screens and their audio start without a click, as on Windows.
+        .autoplay(AutoplayPolicy::NoUserGestureRequired)
+}
+
+/// Permissions for the pinned room. Screen capture goes to Chromium's own picker,
+/// which on Linux is the desktop portal; SimpleShare never uses a microphone.
+pub fn permission(trusted_page: bool, kind: PermissionKind) -> PermissionResponse {
+    match kind {
+        PermissionKind::Microphone => PermissionResponse::Deny,
+        _ if !trusted_page => PermissionResponse::Deny,
+        PermissionKind::Camera => PermissionResponse::Allow,
+        // An Allow here would share the whole desktop without a picker.
+        PermissionKind::DisplayCapture => PermissionResponse::Default,
+        _ => PermissionResponse::Default,
+    }
+}
+
 pub fn smoke_probe(app: &tauri::AppHandle) {
     if !std::env::args().any(|a| a == "--qa")
         || std::env::var("SIMPLESHARE_LINUX_SMOKE").as_deref() != Ok("1")

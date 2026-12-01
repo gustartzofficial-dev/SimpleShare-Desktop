@@ -15,6 +15,7 @@
     "allow-site-state",
     "allow-site-preview",
     "allow-site-notice",
+    "allow-site-fullscreen",
     "allow-site-quit",
     "allow-audio-choose",
     "allow-audio-start",

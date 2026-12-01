@@ -1,6 +1,6 @@
 {
   "name": "simpleshare-desktop-rust",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "license": "CC0-1.0",
@@ -11,11 +11,11 @@
     "check": "node scripts/check.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.12.4"
+    "@tauri-apps/api": "3.0.0-alpha.3"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
-    "@tauri-apps/cli": "2.12.4",
+    "@tauri-apps/cli": "3.0.0-alpha.6",
     "vite": "^7.3.1"
   }
 }

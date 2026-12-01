@@ -1,6 +1,7 @@
 param(
  [Parameter(Mandatory=$true)][string]$AssetsDirectory,
- [string]$ReleaseTag='v0.4.0',
+ [string]$ReleaseTag='v0.5.0',
+ [switch]$LinuxOnly,
  [Parameter(Mandatory=$true)][string]$SigningKeyPath
 )
 $ErrorActionPreference='Stop'
@@ -21,6 +22,8 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
 & './node_modules/.bin/tauri.cmd' signer sign --private-key-path $SigningKeyPath --app-version $version $images[0].FullName
 if($LASTEXITCODE){throw 'Linux updater signing failed'}
 foreach($file in @($images[0].FullName,($images[0].FullName+'.sig'),$debs[0].FullName,(Join-Path $releaseProjectRoot 'Install-SimpleShare.sh'))){Copy-Item -LiteralPath $file -Destination $release -Force}
-node scripts/release-manifest.mjs --assets $release --tag $ReleaseTag --require-linux
+$manifestArgs=@('scripts/release-manifest.mjs','--assets',$release,'--tag',$ReleaseTag,'--require-linux')
+if($LinuxOnly){$manifestArgs+='--linux-only'}
+node @manifestArgs
 if($LASTEXITCODE){throw 'Release manifest generation failed'}
-Write-Host "Combined Windows + Linux release ready: $release"
+if($LinuxOnly){Write-Host "Linux release ready: $release"}else{Write-Host "Combined Windows + Linux release ready: $release"}

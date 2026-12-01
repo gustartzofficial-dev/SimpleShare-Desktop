@@ -1,18 +1,23 @@
 [package]
 name = "simpleshare-desktop"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "CC0-1.0"
 
+# This branch is the Linux build. It runs the room on Chromium through Tauri 3's
+# CEF runtime, because WebKitGTK has no WebRTC. Windows releases build from `main`
+# on Tauri 2 and WebView2; the Windows-only code below is kept for that history.
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "=3.0.0-alpha.4", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "unstable"] }
-tauri-plugin-updater = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-single-instance = "2"
+tauri = { version = "=3.0.0-alpha.6", features = ["tray-icon", "unstable"] }
+tauri-plugin-updater = "=3.0.0-alpha.3"
+# The portal backend keeps GTK 3 out of the process; CEF's window uses GTK 4.
+tauri-plugin-dialog = { version = "=3.0.0-alpha.4", default-features = false, features = ["xdg-portal"] }
+tauri-plugin-opener = "=3.0.0-alpha.3"
+tauri-plugin-single-instance = "=3.0.0-alpha.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
@@ -25,12 +30,9 @@ windows-capture = "2.0.1"
 webview2-com = "0.39.1"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Com", "Win32_System_Power", "Win32_System_Console", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Security_Authorization_AppCapabilityAccess"] }
 [target.'cfg(target_os = "linux")'.dependencies]
-tauri-plugin-webrtc = { git = "https://github.com/crabnebula-dev/tauri-plugin-webrtc", rev = "5edeaa7863e0f7a8bbc8ac18cdc080a80470bb11", default-features = false, features = ["turn-tls-ring"] }
-webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
-webkit2gtk-sys = { version = "2.0.2", features = ["v2_40"] }
-gtk = "0.18"
-glib = "0.18"
-env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+# Selecting CEF for the toolchain: tauri-build and the Tauri CLI detect this crate and
+# bundle Chromium into the AppImage and .deb.
+tauri-runtime-cef = { version = "=3.0.0-alpha.7", features = ["unstable"] }
 
 [profile.release]
 strip = true

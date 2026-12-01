@@ -59,10 +59,10 @@ struct Inner {
     fullscreen: bool,
 }
 struct TrayItems {
-    show: tauri::menu::MenuItem<tauri::Wry>,
-    compact: tauri::menu::MenuItem<tauri::Wry>,
-    stop: tauri::menu::MenuItem<tauri::Wry>,
-    quit: tauri::menu::MenuItem<tauri::Wry>,
+    show: tauri::menu::MenuItem<tauri::DynRuntime>,
+    compact: tauri::menu::MenuItem<tauri::DynRuntime>,
+    stop: tauri::menu::MenuItem<tauri::DynRuntime>,
+    quit: tauri::menu::MenuItem<tauri::DynRuntime>,
 }
 struct AppState {
     inner: Mutex<Inner>,
@@ -174,14 +174,6 @@ fn layout(app: &tauri::AppHandle) {
     let hidden =
         !fullscreen && (compact || !s.overlay.is_empty() || s.loading || !s.error.is_empty());
     drop(s);
-    #[cfg(target_os = "linux")]
-    linux_platform::layout(
-        app,
-        width,
-        height,
-        if fullscreen { 0.0 } else { sidebar },
-        if fullscreen { 0.0 } else { 52.0 },
-    );
     if let Some(shell) = app.get_webview("shell") {
         let _ = shell.set_size(LogicalSize::new(width, height));
     }
@@ -291,8 +283,10 @@ fn attach_live_handlers(app: &tauri::AppHandle, live: &Webview) -> tauri::Result
     })
 }
 #[cfg(target_os = "linux")]
-fn attach_live_handlers(app: &tauri::AppHandle, view: &Webview) -> tauri::Result<()> {
-    linux_platform::attach(app, view)
+fn attach_live_handlers(_: &tauri::AppHandle, _: &Webview) -> tauri::Result<()> {
+    // Permissions and HTML fullscreen are handled by the CEF runtime and the
+    // live webview's builder; see `linux_platform` and `site_fullscreen`.
+    Ok(())
 }
 fn notice(app: &tauri::AppHandle, message: impl Into<String>) {
     app.state::<AppState>().inner.lock().unwrap().notice = message.into();
@@ -416,6 +410,23 @@ fn request_quit(app: &tauri::AppHandle) {
         .snapshot
         .as_ref()
         .is_some_and(|s| s["sharing"] == true || s["watching"] == true || s["camera"] == true);
+    #[cfg(target_os = "linux")]
+    if active {
+        let token = uuid::Uuid::new_v4().to_string();
+        app.state::<AppState>().inner.lock().unwrap().quit_token = Some(token.clone());
+        if let (Some(live), Some(window)) = (app.get_webview("live"), app.get_window("main")) {
+            let _ = window.show();
+            let _ = window.set_focus();
+            let lang = language(app);
+            let _ = live.eval(format!(
+                "if(confirm({})){{window.__ssFlushAndQuit?.({});}}",
+                json!(format!("{}\n\n{}", tr(lang, "quit.title"), tr(lang, "quit.message"))),
+                json!(token)
+            ));
+            return;
+        }
+    }
+    #[cfg(windows)]
     if active {
         let app = app.clone();
         let lang = language(&app);
@@ -432,9 +443,9 @@ fn request_quit(app: &tauri::AppHandle) {
                     flush_and_quit(&app);
                 }
             });
-    } else {
-        flush_and_quit(app);
+        return;
     }
+    flush_and_quit(app);
 }
 fn flush_and_quit(app: &tauri::AppHandle) {
     let token = uuid::Uuid::new_v4().to_string();
@@ -708,6 +719,13 @@ fn site_preview(
     }
     app.emit_to("shell", "shell-preview", value)
         .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn site_fullscreen(app: tauri::AppHandle, webview: Webview, on: bool) -> Result<(), String> {
+    live_auth(&webview, &app.state::<AppState>())?;
+    // Window changes resize the web view; never run them inside the IPC call.
+    std::thread::spawn(move || set_live_fullscreen(&app, on));
+    Ok(())
 }
 #[tauri::command]
 fn site_notice(app: tauri::AppHandle, webview: Webview, message: String) -> Result<(), String> {
@@ -989,11 +1007,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         SITE.into()
     };
+    #[cfg(target_os = "linux")]
+    let directory = linux_platform::profile_directory();
+    #[cfg(windows)]
     let directory = if qa {
         PathBuf::from(std::env::var("SIMPLESHARE_QA_PROFILE")?)
     } else {
         app.path().app_config_dir()?
     };
+    #[cfg(target_os = "linux")]
+    let web_data = linux_platform::web_data(&directory);
+    #[cfg(windows)]
     let web_data = directory.join("webview");
     let profile = Profile::open(directory.clone(), &origin)?;
     let startup = profile.data.site_preferences.clone();
@@ -1039,9 +1063,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
             .on_navigation(local_page)
             .on_new_window(|_, _| NewWindowResponse::Deny)
-            .data_directory(web_data.clone()),
-        LogicalPosition::new(0.0, 0.0),
-        LogicalSize::new(1320.0, 850.0),
+            .data_directory(web_data.clone())
+            .position(LogicalPosition::new(0.0, 0.0))
+            .size(LogicalSize::new(1320.0, 850.0)),
     )?;
     let origin_check = origin.clone();
     let mut script = include_str!("../gen/live.js")
@@ -1054,16 +1078,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     script.push_str(include_str!("../../src/native/site-chrome.js"));
     let on_load = app.handle().clone();
     #[cfg(target_os = "linux")]
-    let initial_view_url = "about:blank";
-    #[cfg(windows)]
-    let initial_view_url = initial.as_str();
-    let live = WebviewBuilder::new("live", WebviewUrl::External(initial_view_url.parse()?))
+    let permission_origin = origin.clone();
+    let live = WebviewBuilder::new("live", WebviewUrl::External(initial.parse()?))
         .data_directory(web_data)
         .initialization_script(script)
-        .on_navigation(move |url| {
-            trusted(url, &origin_check)
-                || (cfg!(target_os = "linux") && url.as_str() == "about:blank")
-        })
+        .on_navigation(move |url| trusted(url, &origin_check))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_page_load(move |view, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
@@ -1077,17 +1096,24 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     send_state(&on_load);
                 }
             }
-        });
-    let live = window.add_child(
-        live,
-        LogicalPosition::new(216.0, 52.0),
-        LogicalSize::new(1104.0, 798.0),
-    )?;
+        })
+        .position(LogicalPosition::new(216.0, 52.0))
+        .size(LogicalSize::new(1104.0, 798.0));
     #[cfg(target_os = "linux")]
-    linux_platform::prepare(app.handle())?;
+    let live = {
+        use tauri_runtime_cef::{RuntimeStyle, WebviewBuilderCefExt};
+        live
+            // Chrome style carries Chromium's screen-capture picker; Alloy has none.
+            .browser_runtime_style(RuntimeStyle::Chrome)
+            .on_permission_request(move |view, kind| {
+                let trusted_page = view
+                    .url()
+                    .is_ok_and(|u| trusted(&u, &permission_origin));
+                linux_platform::permission(trusted_page, kind)
+            })
+    };
+    let live = window.add_child(live)?;
     attach_live_handlers(app.handle(), &live)?;
-    #[cfg(target_os = "linux")]
-    live.navigate(initial.parse()?)?;
     let handle = app.handle().clone();
     window.on_window_event(move |event| match event {
         tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => {
@@ -1171,15 +1197,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+// Chromium relaunches this executable for its renderer, GPU and utility processes;
+// the entry point runs those and returns before the app is built.
+#[cfg_attr(target_os = "linux", tauri_runtime_cef::cef_entry_point)]
 fn main() {
-    // Linux WebRTC transport (qrtc/str0m) only reports through the `log` crate.
-    // Warnings print by default; RUST_LOG=qrtc=debug,str0m=debug shows ICE detail.
-    #[cfg(target_os = "linux")]
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("tauri_plugin_webrtc=warn,qrtc=warn"),
-    )
-    .format_timestamp_millis()
-    .init();
     let args: Vec<_> = std::env::args().collect();
     #[cfg(windows)]
     if args.get(1).is_some_and(|s| s == "--native-fixture") {
@@ -1207,14 +1228,7 @@ fn main() {
     }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
-    let builder = builder
-        // Older WebKitGTK initializes WebCodecs before GStreamer (WebKit #320327).
-        // Querying media playback first initializes its registry before the RTC
-        // adapter probes codecs. This script must precede the adapter's script.
-        .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("linux-media-init")
-            .js_init_script_on_all_frames(include_str!("../../src/native/linux-media.js"))
-            .build())
-        .plugin(tauri_plugin_webrtc::init());
+    let builder = builder.runtime(linux_platform::runtime());
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_window("main") {
@@ -1232,6 +1246,7 @@ fn main() {
             site_state,
             site_preview,
             site_notice,
+            site_fullscreen,
             site_quit,
             audio_choose,
             picker_command,

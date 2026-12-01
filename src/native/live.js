@@ -2,17 +2,6 @@ import {invoke,Channel} from '@tauri-apps/api/core';
 (()=>{
  const ORIGIN=__SS_ORIGIN_JSON__,saved=__SS_PREFS_JSON__,platform=__SS_PLATFORM_JSON__;
  if(window.top!==window.self||location.origin!==ORIGIN||location.pathname!=='/')return;
- // The Linux WebRTC engine (str0m) parses a=candidate extensions only in the order
- // generation, network-id, ufrag, network-cost. Cloudflare's SFU can send ufrag first;
- // str0m then drops the SFU candidate and ICE never sends a check. Reorder before it parses.
- if(platform==='linux'){const pc=window.RTCPeerConnection?.prototype;if(pc?.__tauriShim&&!pc.__ssCandidateOrder){
-  const ORDER=['generation','network-id','ufrag','network-cost'];
-  const fixCandidate=line=>{const m=/^(a=)?(candidate:.*?)\s*$/.exec(line);if(!m)return line;const t=m[2].split(/\s+/);if(t.length<8||t[6]!=='typ')return line;const ext=new Map();for(let i=8;i+1<t.length;i+=2)ext.set(t[i],t[i+1]);let out=t.slice(0,8).join(' ');if(ext.has('raddr')&&ext.has('rport'))out+=` raddr ${ext.get('raddr')} rport ${ext.get('rport')}`;if(ext.has('tcptype'))out+=` tcptype ${ext.get('tcptype')}`;for(const k of ORDER)if(ext.has(k))out+=` ${k} ${ext.get(k)}`;return (m[1]||'')+out;};
-  const fixSdp=sdp=>sdp.split(/(\r?\n)/).map(part=>part.startsWith('a=candidate:')?fixCandidate(part):part).join('');
-  const setRemote=pc.setRemoteDescription;pc.setRemoteDescription=function(desc,...rest){if(desc&&typeof desc.sdp==='string'){const sdp=fixSdp(desc.sdp);if(sdp!==desc.sdp)desc={type:desc.type,sdp};}return setRemote.call(this,desc,...rest);};
-  const addCandidate=pc.addIceCandidate;pc.addIceCandidate=function(c,...rest){if(c&&typeof c.candidate==='string'&&c.candidate){const fixed=fixCandidate(c.candidate);if(fixed!==c.candidate)c={candidate:fixed,sdpMid:c.sdpMid,sdpMLineIndex:c.sdpMLineIndex,usernameFragment:c.usernameFragment};}return addCandidate.call(this,c,...rest);};
-  Object.defineProperty(pc,'__ssCandidateOrder',{value:true});
- }}
  const keys=['simpleshare-name','simpleshare-theme','simpleshare-muted','simpleshare-volume','simpleshare-sfx','simpleshare-primary-mix','simpleshare-extra-mix','simpleshare-share-audio','simpleshare-lang'];
  const pending=new Set();
  function savePreference(key,value){if(!keys.includes(key)||typeof value!=='string')return false;saved[key]=value;try{localStorage.setItem(key,value);}catch{}const request=invoke('site_preferences',{operation:'save',key,value}).catch(error=>invoke('site_notice',{message:'Could not save your preferences: '+error}).catch(()=>{})).finally(()=>pending.delete(request));pending.add(request);return true;}
@@ -30,6 +19,9 @@ import {invoke,Channel} from '@tauri-apps/api/core';
   if(!desktopToast){desktopToast=document.createElement('div');desktopToast.id='ss-desktop-notice';desktopToast.setAttribute('role','status');desktopToast.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;max-width:min(360px,calc(100vw - 32px));padding:14px 12px 14px 16px;display:flex;align-items:start;gap:16px;background:#30362d;color:#f2f0e8;border:1px solid #f09777;border-radius:10px;box-shadow:0 8px 30px #0004;font:13px/1.6 system-ui;overflow-wrap:anywhere';const text=document.createElement('span'),close=document.createElement('button');text.className='notice-text';close.textContent='×';close.setAttribute('aria-label','Dismiss desktop notification');close.style.cssText='border:0;background:none;color:inherit;font-size:20px;cursor:pointer;padding:0 4px';close.onclick=()=>{desktopToast.hidden=true;desktopToast.style.display='none';invoke('site_notice',{message:''}).catch(()=>{});};desktopToast.append(text,close);document.body.append(desktopToast);}
   desktopToast.querySelector('.notice-text').textContent=message;desktopToast.hidden=!message;desktopToast.style.display=message?'flex':'none';
  };
+ // Chromium on Linux puts the window in fullscreen for HTML fullscreen; the desktop then
+ // lays the room over the sidebar and title bar, as WebView2 events do on Windows.
+ if(platform==='linux')document.addEventListener('fullscreenchange',()=>{invoke('site_fullscreen',{on:Boolean(document.fullscreenElement)}).catch(()=>{});});
  let choices=new Map(),earlyChoices=new Map();
  window.__ssAudioChoice=(id,grant)=>{if(choices.has(id)){choices.get(id)(grant);choices.delete(id);}else earlyChoices.set(id,grant);};
  async function chooseAudio(){const id=await invoke('audio_choose');if(earlyChoices.has(id)){const value=earlyChoices.get(id);earlyChoices.delete(id);return value;}return new Promise(resolve=>choices.set(id,resolve));}
@@ -88,7 +80,7 @@ import {invoke,Channel} from '@tauri-apps/api/core';
   }catch(error){end();invoke('site_notice',{message:'Application audio could not start: '+error+'. Your picture can continue.'}).catch(()=>{});if(video.readyState==='live')return stream;stream.getTracks().forEach(track=>track.stop());throw error;}
  };
  async function portalPicture(options){
-  if(!portalCapture)throw Error('This Linux WebKitGTK runtime does not support screen sharing. Install the supported runtime and desktop portal packages.');
+  if(!portalCapture)throw Error('Screen sharing is unavailable. Install xdg-desktop-portal and the portal backend for your desktop.');
   const stream=await portalCapture({...options,audio:false});const video=stream.getVideoTracks()[0];if(!video){stream.getTracks().forEach(track=>track.stop());throw Error('No screen selected.');}
   const finish=()=>{nativeEnds.delete(video.id);video.stop();video.dispatchEvent(new Event('ended'));};nativeEnds.set(video.id,finish);video.addEventListener('ended',()=>nativeEnds.delete(video.id),{once:true});
   return stream;

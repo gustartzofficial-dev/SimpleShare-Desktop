@@ -1,3 +1,12 @@
+# SimpleShare Desktop v0.5.0 — Linux runs on Chromium
+
+- **Watching works on Linux.** The room now runs on Chromium (Tauri 3's CEF runtime) instead of WebKitGTK. Video calling, VP8/H.264 decoding and screen capture come from the same engine as Chrome and the Windows app, so streams no longer stay black on Arch, NVIDIA or other distributions.
+- **Screen sharing through the desktop portal.** Share screen opens the system picker (xdg-desktop-portal with PipeWire) on Wayland and X11.
+- **No more WebRTC add-on.** The experimental Rust WebRTC transport and its Cloudflare workarounds are gone from the Linux build.
+- **Same profile.** Saved rooms, names and preferences carry over. The room's browser data starts fresh in a new `chromium` folder, because Chromium cannot read WebKitGTK's.
+
+Linux packages are larger because they carry Chromium. Linux needs xdg-desktop-portal and the backend for your desktop for screen sharing, and pulseaudio-utils for application audio. Windows is unchanged in this release.
+
 # SimpleShare Desktop v0.4.0 — Audio where it belongs, on more desktops
 
 - **Audio sources in one place.** With website 6.3.1, Audio beside Share screen opens add/change/remove source and separate mix controls. Opening the panel does not mute your stream.

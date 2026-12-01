@@ -1,3 +1,10 @@
+# Desktop 0.5.0 (Linux on Chromium) — pending
+
+- Linux moves from WebKitGTK + tauri-plugin-webrtc to Tauri 3.0.0-alpha.6 with tauri-runtime-cef 3.0.0-alpha.7 (CEF 154).
+- Locally verified: the Rust code type-checks against the CEF runtime and the ten Linux Rust tests pass; the frontend check and build pass.
+- To verify on GitHub: the Build Linux x64 release workflow, including the live Cloudflare SFU receive test and the AppImage smoke test.
+- To verify on devices: Wayland and X11 screen sharing through the portal, application audio, compact mode, tray and the AppImage updater from 0.4.0.
+
 # Desktop 0.4.0 validation — 2026-11-28
 
 ## Windows: passed
