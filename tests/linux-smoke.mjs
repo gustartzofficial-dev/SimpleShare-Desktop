@@ -35,7 +35,7 @@ const server=createServer(async(request,response)=>{
    },value);response.setHeader('Content-Type','application/json');response.end(JSON.stringify(answer));return;
   }
   requests++;response.setHeader('Content-Type','text/html');response.end(request.url==='/browser'?'<html><body>SimpleShare browser peer</body></html>':fixture);
- }catch(error){diagnostics={error:String(error)};response.writeHead(500).end(JSON.stringify(diagnostics));}
+ }catch(error){console.error('[smoke server] '+request.url+' failed:',error);diagnostics={error:String(error)};response.writeHead(500).end(JSON.stringify(diagnostics));}
 });
 await new Promise(r=>server.listen(1439,'127.0.0.1',r));await peer.goto('http://127.0.0.1:1439/browser');
 try{
