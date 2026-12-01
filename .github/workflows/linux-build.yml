@@ -121,6 +121,13 @@ jobs:
           image="$(find "$CARGO_TARGET_DIR/$TARGET/release/bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
           test -n "$image"
           SIMPLESHARE_LINUX_TEST_EXECUTABLE="$image" SIMPLESHARE_LINUX_TEST_PROFILE="$PWD/.local/qa/linux-appimage" xvfb-run -a dbus-run-session -- node tests/linux-smoke.mjs
+      - name: Show Chromium log after a failed smoke test
+        if: failure()
+        run: |
+          for log in $(find .local/qa -name cef.log 2>/dev/null); do
+            echo "===== $log (last 300 lines) ====="
+            tail -n 300 "$log"
+          done
       - name: Collect Linux files
         run: |
           mkdir -p .local/linux-release
