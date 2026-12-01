@@ -11,13 +11,14 @@ await mkdir(profile,{recursive:true});
 let chromePath;for(const p of [process.env.CHROMIUM,'/usr/bin/google-chrome','/usr/bin/chromium'].filter(Boolean))try{await access(p);chromePath=p;break;}catch{}
 assert(chromePath,'A Chromium test peer is required for Linux/browser media interop');
 const browser=await chromium.launch({executablePath:chromePath,headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
-const peer=await browser.newPage();let diagnostics={},requests=0,stderr='',app;
+const peer=await browser.newPage();let diagnostics={},requests=0,stderr='',app;const served=[];
 function stopOwnedGroup(signal){if(app?.pid)try{process.kill(-app.pid,signal);}catch(error){if(error.code!=='ESRCH')throw error;}}
 process.on('exit',()=>stopOwnedGroup('SIGKILL'));
-const watchdog=setTimeout(()=>{console.error('Linux smoke watchdog expired',JSON.stringify({requests,diagnostics}),stderr);process.exit(1);},120000);watchdog.unref();
+const watchdog=setTimeout(()=>{console.error('Linux smoke watchdog expired',JSON.stringify({requests,served,diagnostics}),stderr);process.exit(1);},120000);watchdog.unref();
 const useSfu=process.env.SIMPLESHARE_TEST_LIVE_SFU==='1',sfu=useSfu?liveSfuBridge(browser):null;
 const fixture=(await readFile('tests/linux-fixture.html','utf8')).replace('__SS_LIVE_SFU__',JSON.stringify(useSfu));
 const server=createServer(async(request,response)=>{
+ served.push(request.method+' '+request.url);if(served.length>40)served.shift();
  try{
   if(request.url==='/ice.js'){response.setHeader('Content-Type','application/javascript');response.end(await readFile('tests/ice-gather.js','utf8'));return;}
   if(request.url==='/sfu-offer'){response.setHeader('Content-Type','application/json');response.end(JSON.stringify(await sfu.offer()));return;}
@@ -44,11 +45,11 @@ try{
  while(Date.now()<deadline){
   if(failure)throw failure;if(app.exitCode!==null)throw Error(`Linux app exited ${app.exitCode}: ${stderr}`);if(diagnostics.error)throw Error(diagnostics.error+'\n'+(diagnostics.stack||'')+'\n--- Linux app log (tail) ---\n'+stderr);
   let data,probe;try{data=JSON.parse(await readFile(path.join(profile,'profile.json'),'utf8'));probe=JSON.parse(await readFile(path.join(profile,'desktop-smoke.json'),'utf8'));}catch{}
-  if(probe?.error)throw Error(probe.error+" "+JSON.stringify({requests,diagnostics})+"\n"+stderr);
+  if(probe?.error)throw Error(probe.error+" "+JSON.stringify({requests,served,diagnostics})+"\n"+stderr);
   if(data?.sitePreferences?.['simpleshare-name']==='Linux native smoke'&&data.lastRoom?.includes('abcdef1234567890abcdef12')&&probe?.compactWidth<=500&&(!useSfu||(diagnostics.sfu&&diagnostics.visibleVideo))){reached=true;break;}
   await new Promise(r=>setTimeout(r,250));
  }
- assert(reached,'Linux bridge/profile/compact check failed: '+JSON.stringify({requests,diagnostics})+'\n'+stderr);
+ assert(reached,'Linux bridge/profile/compact check failed: '+JSON.stringify({requests,served,diagnostics})+'\n'+stderr);
  let frames=0;const mediaDeadline=Date.now()+25000;while(!frames&&Date.now()<mediaDeadline){frames=await peer.evaluate(async()=>[...(await receiver.getStats()).values()].find(s=>s.type==='inbound-rtp'&&s.kind==='video')?.framesDecoded||0);await new Promise(r=>setTimeout(r,100));}assert(frames>0,'Browser must decode video from the Linux Rust transport: '+JSON.stringify(diagnostics)+' '+JSON.stringify(await peer.evaluate(async()=>[...(await receiver.getStats()).values()])));
  if(useSfu)assert(diagnostics.sfu&&diagnostics.visibleVideo,'Live SFU playback must be visible');
  console.log('PASS: Linux/browser bidirectional video, data channel, native IPC, persistent profile and compact window.',JSON.stringify({browserFrames:frames,...diagnostics}));
