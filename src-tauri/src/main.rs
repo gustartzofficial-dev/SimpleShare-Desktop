@@ -1172,6 +1172,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn main() {
+    // Linux WebRTC transport (qrtc/str0m) only reports through the `log` crate.
+    // Warnings print by default; RUST_LOG=qrtc=debug,str0m=debug shows ICE detail.
+    #[cfg(target_os = "linux")]
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("tauri_plugin_webrtc=warn,qrtc=warn"),
+    )
+    .format_timestamp_millis()
+    .init();
     let args: Vec<_> = std::env::args().collect();
     #[cfg(windows)]
     if args.get(1).is_some_and(|s| s == "--native-fixture") {
@@ -1199,7 +1207,14 @@ fn main() {
     }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
-    let builder = builder.plugin(tauri_plugin_webrtc::init());
+    let builder = builder
+        // Older WebKitGTK initializes WebCodecs before GStreamer (WebKit #320327).
+        // Querying media playback first initializes its registry before the RTC
+        // adapter probes codecs. This script must precede the adapter's script.
+        .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("linux-media-init")
+            .js_init_script_on_all_frames(include_str!("../../src/native/linux-media.js"))
+            .build())
+        .plugin(tauri_plugin_webrtc::init());
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(w) = app.get_window("main") {
