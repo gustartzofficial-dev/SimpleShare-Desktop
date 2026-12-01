@@ -1102,7 +1102,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     let live = {
         use tauri_runtime_cef::{RuntimeStyle, WebviewBuilderCefExt};
-        live
+        let live = live
             // Chrome style carries Chromium's screen-capture picker; Alloy has none.
             .browser_runtime_style(RuntimeStyle::Chrome)
             .on_permission_request(move |view, kind| {
@@ -1110,7 +1110,24 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     .url()
                     .is_ok_and(|u| trusted(&u, &permission_origin));
                 linux_platform::permission(trusted_page, kind)
+            });
+        if qa {
+            // QA runs only: the room page's console and renderer lifecycle go to stderr,
+            // so a CI failure shows what the page did.
+            live.on_console_message(|m| {
+                eprintln!(
+                    "[live console {:?}] {} ({}:{})",
+                    m.level, m.message, m.source, m.line
+                )
             })
+            .on_frame_event(|e| {
+                if e.is_main {
+                    eprintln!("[live frame] {:?}", e.kind)
+                }
+            })
+        } else {
+            live
+        }
     };
     let live = window.add_child(live)?;
     attach_live_handlers(app.handle(), &live)?;
