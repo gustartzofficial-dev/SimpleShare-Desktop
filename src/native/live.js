@@ -2,6 +2,17 @@ import {invoke,Channel} from '@tauri-apps/api/core';
 (()=>{
  const ORIGIN=__SS_ORIGIN_JSON__,saved=__SS_PREFS_JSON__,platform=__SS_PLATFORM_JSON__;
  if(window.top!==window.self||location.origin!==ORIGIN||location.pathname!=='/')return;
+ // The Linux WebRTC engine (str0m) parses a=candidate extensions only in the order
+ // generation, network-id, ufrag, network-cost. Cloudflare's SFU can send ufrag first;
+ // str0m then drops the SFU candidate and ICE never sends a check. Reorder before it parses.
+ if(platform==='linux'){const pc=window.RTCPeerConnection?.prototype;if(pc?.__tauriShim&&!pc.__ssCandidateOrder){
+  const ORDER=['generation','network-id','ufrag','network-cost'];
+  const fixCandidate=line=>{const m=/^(a=)?(candidate:.*?)\s*$/.exec(line);if(!m)return line;const t=m[2].split(/\s+/);if(t.length<8||t[6]!=='typ')return line;const ext=new Map();for(let i=8;i+1<t.length;i+=2)ext.set(t[i],t[i+1]);let out=t.slice(0,8).join(' ');if(ext.has('raddr')&&ext.has('rport'))out+=` raddr ${ext.get('raddr')} rport ${ext.get('rport')}`;if(ext.has('tcptype'))out+=` tcptype ${ext.get('tcptype')}`;for(const k of ORDER)if(ext.has(k))out+=` ${k} ${ext.get(k)}`;return (m[1]||'')+out;};
+  const fixSdp=sdp=>sdp.split(/(\r?\n)/).map(part=>part.startsWith('a=candidate:')?fixCandidate(part):part).join('');
+  const setRemote=pc.setRemoteDescription;pc.setRemoteDescription=function(desc,...rest){if(desc&&typeof desc.sdp==='string'){const sdp=fixSdp(desc.sdp);if(sdp!==desc.sdp)desc={type:desc.type,sdp};}return setRemote.call(this,desc,...rest);};
+  const addCandidate=pc.addIceCandidate;pc.addIceCandidate=function(c,...rest){if(c&&typeof c.candidate==='string'&&c.candidate){const fixed=fixCandidate(c.candidate);if(fixed!==c.candidate)c={candidate:fixed,sdpMid:c.sdpMid,sdpMLineIndex:c.sdpMLineIndex,usernameFragment:c.usernameFragment};}return addCandidate.call(this,c,...rest);};
+  Object.defineProperty(pc,'__ssCandidateOrder',{value:true});
+ }}
  const keys=['simpleshare-name','simpleshare-theme','simpleshare-muted','simpleshare-volume','simpleshare-sfx','simpleshare-primary-mix','simpleshare-extra-mix','simpleshare-share-audio','simpleshare-lang'];
  const pending=new Set();
  function savePreference(key,value){if(!keys.includes(key)||typeof value!=='string')return false;saved[key]=value;try{localStorage.setItem(key,value);}catch{}const request=invoke('site_preferences',{operation:'save',key,value}).catch(error=>invoke('site_notice',{message:'Could not save your preferences: '+error}).catch(()=>{})).finally(()=>pending.delete(request));pending.add(request);return true;}
