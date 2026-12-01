@@ -101,8 +101,17 @@ jobs:
         timeout-minutes: 8
         env:
           SIMPLESHARE_TEST_LIVE_SFU: '1'
+        # Tests what ships: the program unpacked from the .deb (Chromium beside it in
+        # /usr/share/SimpleShare), then the AppImage.
         run: |
-          xvfb-run -a dbus-run-session -- node tests/linux-smoke.mjs
+          ls -la "$CARGO_TARGET_DIR/$TARGET/release" | grep -E "libcef|icudtl|simpleshare" || true
+          deb="$(find "$CARGO_TARGET_DIR/$TARGET/release/bundle/deb" -maxdepth 1 -name '*.deb' -print -quit)"
+          test -n "$deb"
+          rm -rf .local/deb-root && dpkg-deb -x "$deb" .local/deb-root
+          native="$(find .local/deb-root/usr/share -maxdepth 2 -type f -name simpleshare-desktop -print -quit)"
+          test -n "$native"
+          ls -la "$(dirname "$native")"
+          SIMPLESHARE_LINUX_TEST_EXECUTABLE="$PWD/$native" xvfb-run -a dbus-run-session -- node tests/linux-smoke.mjs
           image="$(find "$CARGO_TARGET_DIR/$TARGET/release/bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
           test -n "$image"
           SIMPLESHARE_LINUX_TEST_EXECUTABLE="$image" SIMPLESHARE_LINUX_TEST_PROFILE="$PWD/.local/qa/linux-appimage" xvfb-run -a dbus-run-session -- node tests/linux-smoke.mjs
