@@ -1172,6 +1172,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn main() {
+    // Linux WebRTC transport (qrtc/str0m) only reports through the `log` crate.
+    // Warnings print by default; RUST_LOG=qrtc=debug,str0m=debug shows ICE detail.
+    #[cfg(target_os = "linux")]
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("tauri_plugin_webrtc=warn,qrtc=warn"),
+    )
+    .format_timestamp_millis()
+    .init();
     let args: Vec<_> = std::env::args().collect();
     #[cfg(windows)]
     if args.get(1).is_some_and(|s| s == "--native-fixture") {

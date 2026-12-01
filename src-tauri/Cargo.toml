@@ -30,6 +30,7 @@ webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
 webkit2gtk-sys = { version = "2.0.2", features = ["v2_40"] }
 gtk = "0.18"
 glib = "0.18"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
 [profile.release]
 strip = true
