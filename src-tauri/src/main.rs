@@ -1130,7 +1130,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 .data
                 .prefs
                 .close_to_tray;
-            if to_tray {
+            // Without a tray icon (e.g. GNOME without AppIndicator) a hidden window could
+            // never be brought back, so closing asks to quit instead.
+            let has_tray = handle.state::<AppState>().tray.lock().unwrap().is_some();
+            if to_tray && has_tray {
                 let _ = handle.get_window("main").unwrap().hide();
             } else {
                 request_quit(&handle);
@@ -1159,7 +1162,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         stop: stop.clone(),
         quit: quit.clone(),
     });
-    tauri::tray::TrayIconBuilder::new()
+    let tray = tauri::tray::TrayIconBuilder::new()
         .icon(app.default_window_icon().unwrap().clone())
         .tooltip("SimpleShare")
         .menu(&menu)
@@ -1180,7 +1183,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             "quit" => request_quit(app),
             _ => {}
         })
-        .build(app)?;
+        .build(app);
+    if let Err(error) = tray {
+        // Some Linux desktops have no system tray (no StatusNotifierWatcher). The app
+        // must still start; it just runs without a tray icon.
+        eprintln!("SimpleShare: system tray unavailable, continuing without it: {error}");
+        *app.state::<AppState>().tray.lock().unwrap() = None;
+    }
     layout(app.handle());
     #[cfg(target_os = "linux")]
     linux_platform::smoke_probe(app.handle());
