@@ -40,7 +40,7 @@ const server=createServer(async(request,response)=>{
 });
 await new Promise(r=>server.listen(1439,'127.0.0.1',r));await peer.goto('http://127.0.0.1:1439/browser');
 try{
- app=spawn(executable,['--qa'],{env:{...process.env,SIMPLESHARE_QA_URL:'http://127.0.0.1:1439',SIMPLESHARE_QA_PROFILE:profile,SIMPLESHARE_LINUX_SMOKE:'1',...(executable.endsWith('.AppImage')?{}:{LD_LIBRARY_PATH:[path.dirname(executable),process.env.LD_LIBRARY_PATH].filter(Boolean).join(':')})},detached:true,stdio:['ignore','ignore','pipe']});app.stderr.on('data',data=>stderr=(stderr+data).slice(-400000));let failure;app.on('error',error=>failure=error);
+ app=spawn(executable,['--qa'],{env:{...process.env,SIMPLESHARE_QA_URL:'http://127.0.0.1:1439',SIMPLESHARE_QA_PROFILE:profile,SIMPLESHARE_LINUX_SMOKE:'1',SIMPLESHARE_DISABLE_GPU:'1',...(executable.endsWith('.AppImage')?{}:{LD_LIBRARY_PATH:[path.dirname(executable),process.env.LD_LIBRARY_PATH].filter(Boolean).join(':')})},detached:true,stdio:['ignore','ignore','pipe']});app.stderr.on('data',data=>stderr=(stderr+data).slice(-400000));let failure;app.on('error',error=>failure=error);
  const deadline=Date.now()+110000;let reached=false;
  while(Date.now()<deadline){
   if(failure)throw failure;if(app.exitCode!==null)throw Error(`Linux app exited ${app.exitCode}: ${stderr}`);if(diagnostics.error)throw Error(diagnostics.error+'\n'+(diagnostics.stack||'')+'\n--- Linux app log (tail) ---\n'+stderr);
