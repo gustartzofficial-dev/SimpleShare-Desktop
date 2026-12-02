@@ -37,12 +37,18 @@ pub fn runtime() -> Cef {
     let root = web_data(&profile_directory());
     let _ = std::fs::create_dir_all(&root);
     let runtime = Cef::default();
-    // SIMPLESHARE_DISABLE_GPU=1 runs Chromium without its GPU process. Used on CI machines,
-    // which have no graphics card: there the GPU process cannot start and WebRTC's
-    // createOffer waits forever for it to report its video encoders. Also a way out for
-    // a desktop whose graphics driver does not work with Chromium.
+    // SIMPLESHARE_DISABLE_GPU=1 keeps Chromium off the graphics driver: its GPU process
+    // runs on SwiftShader, the software renderer CEF ships (libvk_swiftshader.so), instead
+    // of being switched off. Used on CI machines, which have no graphics card: there the
+    // hardware GPU process cannot start and WebRTC waits forever for it, while turning the
+    // GPU process off entirely stalled the page earlier still. Also a way out for a desktop
+    // whose graphics driver does not work with Chromium.
     let runtime = if std::env::var_os("SIMPLESHARE_DISABLE_GPU").is_some_and(|v| v == "1") {
-        runtime.command_line_arg("disable-gpu", None::<String>)
+        runtime.command_line_args([
+            ("use-gl", Some("angle")),
+            ("use-angle", Some("swiftshader")),
+            ("enable-unsafe-swiftshader", None),
+        ])
     } else {
         runtime
     };
