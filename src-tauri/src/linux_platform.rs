@@ -36,7 +36,17 @@ pub fn web_data(directory: &std::path::Path) -> PathBuf {
 pub fn runtime() -> Cef {
     let root = web_data(&profile_directory());
     let _ = std::fs::create_dir_all(&root);
-    Cef::default()
+    let runtime = Cef::default();
+    // SIMPLESHARE_DISABLE_GPU=1 runs Chromium without its GPU process. Used on CI machines,
+    // which have no graphics card: there the GPU process cannot start and WebRTC's
+    // createOffer waits forever for it to report its video encoders. Also a way out for
+    // a desktop whose graphics driver does not work with Chromium.
+    let runtime = if std::env::var_os("SIMPLESHARE_DISABLE_GPU").is_some_and(|v| v == "1") {
+        runtime.command_line_arg("disable-gpu", None::<String>)
+    } else {
+        runtime
+    };
+    runtime
         .root_cache_path(root)
         // Screen and window capture through xdg-desktop-portal on Wayland and X11.
         .enable_features(["WebRTCPipeWireCapturer"])
