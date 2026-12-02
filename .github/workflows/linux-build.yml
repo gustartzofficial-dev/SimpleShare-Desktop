@@ -104,6 +104,7 @@ jobs:
           GTK_CLASS_FIX_SOURCE: https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/5e76c43e12c20ccb2f705c6098ca141b2fd368f8/useful-tools/lib/gtk-class-fix.c
         run: xvfb-run -a dbus-run-session -- npm run tauri -- bundle --ci --bundles appimage,deb --target "$TARGET" --config src-tauri/tauri.linux.conf.json --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: Smoke test Linux desktop and native IPC
+        id: smoke
         timeout-minutes: 8
         env:
           SIMPLESHARE_TEST_LIVE_SFU: '1'
@@ -128,6 +129,23 @@ jobs:
             echo "===== $log (last 300 lines) ====="
             tail -n 300 "$log"
           done
+      - name: Collect untested packages after a failed smoke test
+        if: failure() && steps.smoke.outcome == 'failure'
+        run: |
+          mkdir -p .local/linux-untested
+          cp "$CARGO_TARGET_DIR"/$TARGET/release/bundle/appimage/*.AppImage .local/linux-untested/
+          cp "$CARGO_TARGET_DIR"/$TARGET/release/bundle/deb/*.deb .local/linux-untested/
+          cp Install-SimpleShare.sh .local/linux-untested/
+      - name: Upload untested packages for testing on a real machine
+        # The job stays failed. These packages did not pass the smoke test and must not be
+        # signed or released; they exist so the build can be tried on real hardware.
+        if: failure() && steps.smoke.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SimpleShare-linux-x64-UNTESTED
+          path: .local/linux-untested/*
+          retention-days: 7
+          if-no-files-found: warn
       - name: Collect Linux files
         run: |
           mkdir -p .local/linux-release
